@@ -8,7 +8,11 @@ reveals if strictly ahead (publishing every pending share) and otherwise gives
 up. In the tight model with honest_shares and publish_all_on_reveal that is a
 fixed policy; its rate comes from the stationary distribution (no sampling).
 
-    python stubborn_check.py <alpha> [--stubbornness 10] [--x-min -16] [--x-max 96] [--p-max 64] [--q-max 48]
+    python stubborn_check.py <alpha> [--stubbornness 10] [--x-min -16] [--x-max 96] [--p-max 64] [--q-max 48] [--det-ties]
+
+--det-ties (2026-11-19): #146's deterministic ties as his updated simulator
+plays them: at depth the attacker reveals when ahead or at a tie it wins
+(tie bit t = 1), and races on through a tie it loses instead of giving up.
 
 His simulator's rates (2026-11-18, box90 and tr, block interval = mean time to
 any block): alpha 0.45 4.37e-3 +- 8e-6; 0.40 1.16e-4 +- 1.7e-6; 1/3
@@ -25,11 +29,14 @@ from pcmdp.sop_tight import GIVE_UP, HOLD, REVEAL, TightSoP, profile
 
 
 def stubborn_policy(m: TightSoP, s: int) -> np.ndarray:
-    h, a1, x, pa, ph = m.decode(np.arange(m.n))
+    h, a1, x, pa, ph, t = m.decode_t(np.arange(m.n))
     pol = np.full(m.n, HOLD)
     pol[((h >= 1) | (a1 == 1)) & (x < -s)] = GIVE_UP
-    pol[(h >= m.min_depth) & (x == 0)] = GIVE_UP
-    pol[(h >= m.min_depth) & (x > 0) & (a1 == 1)] = REVEAL
+    if m.ties == "deterministic":
+        pol[(h >= m.min_depth) & (a1 == 1) & ((x > 0) | ((x == 0) & (t == 1)))] = REVEAL
+    else:
+        pol[(h >= m.min_depth) & (x == 0)] = GIVE_UP
+        pol[(h >= m.min_depth) & (x > 0) & (a1 == 1)] = REVEAL
     return pol
 
 
@@ -42,10 +49,12 @@ def main():
     p.add_argument("--x-max", type=int, default=96)
     p.add_argument("--p-max", type=int, default=64)
     p.add_argument("--q-max", type=int, default=48)
+    p.add_argument("--det-ties", action="store_true")
     a = p.parse_args()
     t0 = time.time()
     m = TightSoP(a.alpha, min_depth=a.min_depth, x_min=a.x_min, x_max=a.x_max, p_max=a.p_max, q_max=a.q_max,
-                 own_pending="count", honest_shares=True, publish_all_on_reveal=True)
+                 own_pending="count", honest_shares=True, publish_all_on_reveal=True,
+                 ties="deterministic" if a.det_ties else "honest")
     P, r, d, legal = m.tables()
     pol = stubborn_policy(m, a.stubbornness)
     assert legal[pol, np.arange(m.n)].all()

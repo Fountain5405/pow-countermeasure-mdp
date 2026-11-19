@@ -31,6 +31,17 @@ which sees no gossiped shares. `publish_all_on_reveal` publishes every
 pending share at a reveal (x = 0, pa = ph = pa), as tevador's attacker does;
 it is there to check this model against his simulator.
 
+Deterministic ties (2026-11-18, `ties="deterministic"`): MRL #146 now breaks a
+tie by a hash of the sorted chain tip hashes (section 5.1, edited 2026-11-18),
+so every node picks the same winner and the attacker knows before revealing
+whether it would win. The state gains a bit t, "the attacker wins a tie with
+the current tips", redrawn as a fair coin at every block on either side
+(shares leave the tips unchanged), as in tevador's simulator (DETERMINISTIC_TIES,
+tip_hash bits). A reveal at equal score is accepted when t = 1, and needs one
+pending share fewer: under "count" it publishes k = max(0, pa - x) and carries
+min(pa, x). The default ("honest") gives every tie to the honest chain, as
+every result before 2026-11-19; its state layout is unchanged.
+
 A reveal is accepted iff x - pa > 0 (sop_mdp's D > ph). The only departures
 from the exact game left:
 - the window (no reveal before 32 objects past a branch's first block) is
@@ -75,45 +86,56 @@ class TightSoP:
     honest_shares: bool = False
     # True: a reveal publishes every pending share (tevador's attacker; for the cross-check)
     publish_all_on_reveal: bool = False
+    # "honest": ties go to the honest chain; "deterministic": MRL #146 section 5.1 since 2026-11-18
+    ties: str = "honest"
 
     def __post_init__(self):
         if self.own_pending not in ("ignore", "count"):
             raise ValueError("own_pending must be 'ignore' or 'count'")
+        if self.ties not in ("honest", "deterministic"):
+            raise ValueError("ties must be 'honest' or 'deterministic'")
+        self.nt = 2 if self.ties == "deterministic" else 1
         self.dims = (self.min_depth + 1, 2, self.x_max - self.x_min + 1, self.p_max + 1, self.q_max + 1)
-        self.n = int(np.prod(self.dims))
+        self.n = int(np.prod(self.dims)) * self.nt
 
-    def index(self, h, a1, x, pa, ph):
+    def index(self, h, a1, x, pa, ph, t=0):
         H, A1, NX, NP, NQ = self.dims
-        return (((h * A1 + a1) * NX + (x - self.x_min)) * NP + pa) * NQ + ph
+        return ((((h * A1 + a1) * NX + (x - self.x_min)) * NP + pa) * NQ + ph) * self.nt + t
 
-    def decode(self, idx):
+    def decode_t(self, idx):
+        """(h, a1, x, pa, ph, t); t is 0 everywhere under ties="honest"."""
         H, A1, NX, NP, NQ = self.dims
         idx = np.asarray(idx)
+        t = idx % self.nt; idx = idx // self.nt
         ph = idx % NQ; idx = idx // NQ
         pa = idx % NP; idx = idx // NP
         x = idx % NX + self.x_min; idx = idx // NX
         a1 = idx % A1; h = idx // A1
-        return h, a1, x, pa, ph
+        return h, a1, x, pa, ph, t
 
-    def accept(self, x, pa):
-        return (x > 0) if self.own_pending == "count" else (x - pa > 0)
+    def decode(self, idx):
+        return self.decode_t(idx)[:5]
+
+    def accept(self, x, pa, t=0):
+        lead = x if self.own_pending == "count" else x - pa
+        return (lead > 0) | ((self.nt == 2) & (lead == 0) & (np.asarray(t) == 1))
 
     @property
     def start(self) -> int:
         return int(self.index(0, 0, 0, 0, 0))
 
-    def from_exact(self, s) -> int:
-        """Index of an exact sop_mdp state (a, D, xa, pa, h, xh, ph)."""
+    def from_exact(self, s, t: int = 0) -> int:
+        """Index of an exact sop_mdp state (a, D, xa, pa, h, xh, ph), with the tie bit t."""
         a, D, xa, pa, h, xh, ph = s
         x = max(self.x_min, min(self.x_max, D + pa - ph))
         return int(self.index(min(h, self.min_depth), 1 if a >= 1 else 0, x,
-                              min(pa, self.p_max), min(ph, self.q_max)))
+                              min(pa, self.p_max), min(ph, self.q_max), t if self.nt == 2 else 0))
 
     def tables(self):
         """P (list of csr, one per action), r, d, legal (arrays actions x n)."""
         t0 = time.time()
         n = self.n
-        h, a1, x, pa, ph = self.decode(np.arange(n))
+        h, a1, x, pa, ph, t = self.decode_t(np.arange(n))
         clamp = lambda v: np.clip(v, self.x_min, self.x_max)
         al, pb = self.alpha, 1.0 / self.w
         # an honest share also fits the attacker's first block (fork point, its slot free). With
@@ -121,15 +143,19 @@ class TightSoP:
         # it off x avoids the caps (with pa and ph both capped at 24 every honest share looked free,
         # and the optimal policy exploited it: 0.096 against 0.077 in the exact game, 2026-11-18)
         shared = (self.honest_shares & (h == 0) & (a1 == 0) & (x <= 0)).astype(int)
-        # hold: four events per object
+        # hold: four events per object; a block on either side redraws the tie bit t (fair coin)
         nxt = [
-            (self.index(h, a1, clamp(x + 1), np.minimum(pa + 1, self.p_max), ph), al * (1 - pb)),   # attacker share
-            (self.index(h, 1, clamp(x + 1), 0, ph), al * pb),                                        # attacker block
+            (self.index(h, a1, clamp(x + 1), np.minimum(pa + 1, self.p_max), ph, t), al * (1 - pb)),   # attacker share
             (self.index(h, a1, clamp(x - 1 + shared), np.minimum(pa + shared, self.p_max),
-                        np.minimum(ph + 1, self.q_max)), (1 - al) * (1 - pb)),                       # honest share
-            (self.index(np.minimum(h + 1, self.min_depth), a1, clamp(x - 1), pa, 0), (1 - al) * pb),  # honest block
+                        np.minimum(ph + 1, self.q_max), t), (1 - al) * (1 - pb)),                       # honest share
         ]
-        rows = np.concatenate([np.arange(n)] * 4)
+        for tb in range(self.nt):
+            nxt += [
+                (self.index(h, 1, clamp(x + 1), 0, ph, tb), al * pb / self.nt),                          # attacker block
+                (self.index(np.minimum(h + 1, self.min_depth), a1, clamp(x - 1), pa, 0, tb),
+                 (1 - al) * pb / self.nt),                                                               # honest block
+            ]
+        rows = np.concatenate([np.arange(n)] * len(nxt))
         cols = np.concatenate([c for c, _ in nxt])
         vals = np.concatenate([np.full(n, p) for _, p in nxt])
         P_hold = csr_matrix((vals, (rows, cols)), shape=(n, n))
@@ -140,7 +166,8 @@ class TightSoP:
         # pa' = min(pa, x - 1) stay private. Under "ignore" nothing is published.
         pa_r = pa
         if self.own_pending == "count" and not self.legacy_carry:
-            pa_r = np.clip(np.minimum(pa, x - 1), 0, None)
+            # with a won tie available (t = 1) the attacker needs equality only: one share fewer
+            pa_r = np.clip(np.minimum(pa, x - 1 + (t if self.nt == 2 else 0)), 0, None)
         reveal_to = self.index(zeros, zeros, clamp(pa_r), pa_r, zeros)
         if self.publish_all_on_reveal:   # everything public: both tips hold the same pa shares
             reveal_to = self.index(zeros, zeros, zeros, pa, np.minimum(pa, self.q_max))
@@ -156,7 +183,7 @@ class TightSoP:
         P = [P_hold, one(reveal_to), one(give_up_to), one(publish_to)]
         legal = np.zeros((4, n), bool)
         legal[HOLD] = True
-        legal[REVEAL] = (a1 == 1) & (h >= 1) & self.accept(x, pa)
+        legal[REVEAL] = (a1 == 1) & (h >= 1) & self.accept(x, pa, t)
         legal[GIVE_UP] = (h >= 1) | (a1 == 1)
         legal[PUBLISH] = (a1 == 1) & (h == 0)
         r = np.zeros((4, n))
@@ -168,11 +195,11 @@ class TightSoP:
 
     def initial_policy(self):
         """Give up far behind, reveal when deep and accepted, publish with no fork, else hold."""
-        h, a1, x, pa, ph = self.decode(np.arange(self.n))
+        h, a1, x, pa, ph, t = self.decode_t(np.arange(self.n))
         pol = np.full(self.n, HOLD)
         pol[(a1 == 1) & (h == 0)] = PUBLISH
         pol[((h >= 1) | (a1 == 1)) & (x < -10)] = GIVE_UP
-        pol[(a1 == 1) & (h >= self.min_depth) & self.accept(x, pa)] = REVEAL
+        pol[(a1 == 1) & (h >= self.min_depth) & self.accept(x, pa, t)] = REVEAL
         return pol
 
 
@@ -225,17 +252,24 @@ def exact_rate(model: TightSoP, policy, objects: int, seed: int = 1, window: boo
     if model.w != M.W_SHARES:
         raise ValueError(f"exact_rate needs w = {M.W_SHARES}")
     caps = M.Caps(a_max=10 ** 9, h_max=10 ** 9, d_max=10 ** 9, p_max=10 ** 9, deficit=10 ** 9)
-    events = np.random.default_rng(seed).choice(4, size=objects, p=np.array(M.event_probs(model.alpha)))
+    rng = np.random.default_rng(seed)
+    events = rng.choice(4, size=objects, p=np.array(M.event_probs(model.alpha)))
+    coins = rng.integers(0, 2, size=objects)   # the tie bit drawn at each block (ties="deterministic")
+    det = model.nt == 2
     s = M.START
+    t = 0
     deep = 0
-    for e in events:
+    for e, coin in zip(events, coins):
         is_att, is_blk = M.EVENTS[e]
         s = M.event(s, is_att, is_blk, caps, honest_shares=model.honest_shares)
+        if det and is_blk:
+            t = int(coin)
         a, D, xa, pa, h, xh, ph = s
         if a == 0 and h == 0:
             continue
-        act = int(policy[model.from_exact(s)])
-        accepted = a >= 1 and (M.past_window(s) or not window) and D + (pa if model.own_pending == "count" else 0) > ph
+        act = int(policy[model.from_exact(s, t)])
+        lead = D + (pa if model.own_pending == "count" else 0) - ph
+        accepted = a >= 1 and (M.past_window(s) or not window) and (lead > 0 or (det and lead == 0 and t == 1))
         if act == REVEAL and not accepted:
             act = HOLD
         if act == PUBLISH and not (a >= 1 and h == 0):
@@ -245,11 +279,14 @@ def exact_rate(model: TightSoP, policy, objects: int, seed: int = 1, window: boo
             if model.publish_all_on_reveal:
                 s = (0, 0, 0, pa, 0, 0, pa)
             else:
-                s = M.do_reveal(s, model.own_pending == "count")[0]
+                s = M.do_reveal(s, model.own_pending == "count", tie_win=det and t == 1)[0]
+            t = 0
         elif act == PUBLISH:
             s = M.do_publish(s, model.honest_shares)[0]
+            t = 0
         elif act == GIVE_UP:
             s = M.do_give_up(s, model.honest_shares)[0]
+            t = 0
     block_times = objects / model.w
     return {"objects": objects, "deep": deep, "rate": deep / block_times}
 
@@ -271,6 +308,8 @@ def main(argv=None) -> int:
     p.add_argument("--own-pending", choices=["ignore", "count"], default="ignore")
     p.add_argument("--honest-shares", action="store_true",
                    help="the attacker uses the honest shares on the fork point and restarts level (MRL #146)")
+    p.add_argument("--ties", choices=["honest", "deterministic"], default="honest",
+                   help="deterministic: MRL #146 section 5.1 since 2026-11-18 (hash of the tips decides a tie)")
     p.add_argument("--save-policy")
     p.add_argument("--load-policy", help="skip the solve: read the policy from this .npz (profile and exact checks)")
     p.add_argument("--no-profile", action="store_true", help="skip the stationary-distribution check of g")
@@ -280,7 +319,7 @@ def main(argv=None) -> int:
 
     m = TightSoP(args.alpha, min_depth=args.min_depth, x_min=args.x_min, x_max=args.x_max,
                  p_max=args.p_max, q_max=args.q_max, own_pending=args.own_pending,
-                 honest_shares=args.honest_shares)
+                 honest_shares=args.honest_shares, ties=args.ties)
     P, r, d, legal = m.tables()
     out = {"model": "sop_tight", **vars(args), "states": m.n, "build_s": round(m.build_s, 1)}
     t0 = time.time()

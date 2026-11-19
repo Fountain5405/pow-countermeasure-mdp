@@ -9,7 +9,13 @@ whole second per step, honest miners first, and tests once per second. GAMMA
 is 1 (ties go to the honest chain), COUNT_TIP_SHARES and UNIQUE_SHARES on,
 UNCLE_BLOCKS off. Rate = successes per block interval (W objects).
 
-    python3 -I tevador_events.py <alpha> <objects> <seed> [--depth 11] [--stubbornness 10]
+    python3 -I tevador_events.py <alpha> <objects> <seed> [--depth 11] [--stubbornness 10] [--det-ties]
+
+--det-ties (2026-11-19): his simulator after the 2026-11-18 edit of #146
+(DETERMINISTIC_TIES = True, GAMMA removed): every block draws a tip-hash bit,
+a tie goes to the attacker when the two tips' bits differ, the attacker
+reveals at a tie it wins and races on through a tie it loses; after a reorg
+the honest tip takes the attacker's bit, after a give-up the reverse.
 """
 import random
 import sys
@@ -20,6 +26,7 @@ K = 3
 
 class Blockchain:
     def __init__(self):
+        self.tip_hash = 0
         self.reset()
 
     def reset(self):
@@ -49,7 +56,9 @@ class Blockchain:
     def score(self):
         return self.total_work()
 
-    def block(self):
+    def block(self, rnd=None):
+        if rnd is not None:   # --det-ties: the new tip's hash bit
+            self.tip_hash = rnd.randint(0, 1)
         wt = 1 + len(self.shares)
         self.num_blocks += 1
         self.weight += wt
@@ -68,18 +77,22 @@ def main():
     alpha, objects, seed = float(sys.argv[1]), int(float(sys.argv[2])), int(sys.argv[3])
     depth = int(sys.argv[sys.argv.index("--depth") + 1]) if "--depth" in sys.argv else 11
     stub = int(sys.argv[sys.argv.index("--stubbornness") + 1]) if "--stubbornness" in sys.argv else 10
+    det = "--det-ties" in sys.argv
     rnd = random.Random(seed)
+    trnd = rnd if det else None
     honest, attack = Blockchain(), Blockchain()
     n = attacks = 0
     reorg = False
     while n < objects:
         if reorg:
             honest.reset()
+            honest.tip_hash = attack.tip_hash
             attack.soft_reset()
             honest.adopt_shares(attack.shares)
         else:
             honest.soft_reset()
             attack.reset()
+            attack.tip_hash = honest.tip_hash
             attack.adopt_shares(honest.shares)
         reorg = False
         while honest.total_work() - attack.total_work() <= stub and n < objects:
@@ -87,11 +100,13 @@ def main():
             is_att = u < alpha
             is_blk = rnd.random() < 1.0 / W
             if is_att:
-                attack.block() if is_blk else attack.share(None)
+                attack.block(trnd) if is_blk else attack.share(None)
             else:
-                honest.block() if is_blk else honest.share(attack)
+                honest.block(trnd) if is_blk else honest.share(attack)
             n += 1
-            if honest.score() - attack.score() <= 0 \
+            tie_won = det and attack.score() == honest.score() and (attack.tip_hash ^ honest.tip_hash)
+            ahead = attack.score() > honest.score() or tie_won if det else honest.score() - attack.score() <= 0
+            if ahead \
                     and (attack.skip_weight >= W * (K - 1) or honest.skip_weight >= W * (K - 1)) \
                     and honest.num_blocks >= depth:
                 break
@@ -100,10 +115,10 @@ def main():
         diff = honest.score() - attack.score()
         if attack.skip_weight < W * (K - 1) and honest.skip_weight < W * (K - 1) or honest.num_blocks < depth:
             continue
-        if diff < 0:
+        if diff < 0 or (det and diff == 0 and (attack.tip_hash ^ honest.tip_hash)):
             attacks += 1
             reorg = True
-    print(f"alpha {alpha} seed {seed} objects {n} intervals {n / W:.6g} attacks {attacks}")
+    print(f"alpha {alpha} seed {seed} det_ties {det} objects {n} intervals {n / W:.6g} attacks {attacks}")
 
 
 if __name__ == "__main__":

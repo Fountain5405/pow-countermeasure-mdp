@@ -91,7 +91,7 @@ def do_publish(s: State, honest_shares: bool = False):
     return (0, 0, 0, pa, 0, 0, 0 if honest_shares else ph), a, 0
 
 
-def do_reveal(s: State, own_pending: bool = False):
+def do_reveal(s: State, own_pending: bool = False, tie_win: bool = False):
     """Reveal the attacker chain.
 
     2026-11-17: under own_pending ("count", MRL #146's text) the attacker
@@ -99,9 +99,11 @@ def do_reveal(s: State, own_pending: bool = False):
     Published shares extend the new tip, are relayed, and can be included by
     any miner, so they are no longer a private lead (carrying them would count
     them twice); only pa - k stay private. Under "ignore" nothing is published.
+    tie_win (2026-11-19, MRL #146's deterministic ties): the attacker would win
+    a tie with the current tips, so equality is enough: k = max(0, ph - D).
     """
     a, D, xa, pa, h, xh, ph = s
-    k = max(0, ph - D + 1) if own_pending else 0
+    k = max(0, ph - D + (0 if tie_win else 1)) if own_pending else 0
     return (0, 0, 0, pa - k, 0, 0, 0), a, 0
 
 
