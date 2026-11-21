@@ -16,6 +16,9 @@ UNCLE_BLOCKS off. Rate = successes per block interval (W objects).
 a tie goes to the attacker when the two tips' bits differ, the attacker
 reveals at a tie it wins and races on through a tie it loses; after a reorg
 the honest tip takes the attacker's bit, after a give-up the reverse.
+--v9 (2026-11-21): his simulator for #146 v9 (2026-11-20), LONGER_CHAIN_WINS_TIES
+on top of --det-ties: at a tie the chain with more blocks since the fork wins,
+equal block counts go to the hash bits.
 """
 import random
 import sys
@@ -77,7 +80,8 @@ def main():
     alpha, objects, seed = float(sys.argv[1]), int(float(sys.argv[2])), int(sys.argv[3])
     depth = int(sys.argv[sys.argv.index("--depth") + 1]) if "--depth" in sys.argv else 11
     stub = int(sys.argv[sys.argv.index("--stubbornness") + 1]) if "--stubbornness" in sys.argv else 10
-    det = "--det-ties" in sys.argv
+    v9 = "--v9" in sys.argv
+    det = "--det-ties" in sys.argv or v9
     rnd = random.Random(seed)
     trnd = rnd if det else None
     honest, attack = Blockchain(), Blockchain()
@@ -104,7 +108,12 @@ def main():
             else:
                 honest.block(trnd) if is_blk else honest.share(attack)
             n += 1
-            tie_won = det and attack.score() == honest.score() and (attack.tip_hash ^ honest.tip_hash)
+            if v9:   # his LONGER_CHAIN_WINS_TIES and DETERMINISTIC_TIES clauses
+                tie_won = attack.score() == honest.score() and (
+                    attack.num_blocks > honest.num_blocks
+                    or attack.num_blocks == honest.num_blocks and (attack.tip_hash ^ honest.tip_hash))
+            else:
+                tie_won = det and attack.score() == honest.score() and (attack.tip_hash ^ honest.tip_hash)
             ahead = attack.score() > honest.score() or tie_won if det else honest.score() - attack.score() <= 0
             if ahead \
                     and (attack.skip_weight >= W * (K - 1) or honest.skip_weight >= W * (K - 1)) \
@@ -115,10 +124,15 @@ def main():
         diff = honest.score() - attack.score()
         if attack.skip_weight < W * (K - 1) and honest.skip_weight < W * (K - 1) or honest.num_blocks < depth:
             continue
-        if diff < 0 or (det and diff == 0 and (attack.tip_hash ^ honest.tip_hash)):
+        if v9:
+            won = diff < 0 or diff == 0 and (attack.num_blocks > honest.num_blocks or attack.num_blocks
+                                             == honest.num_blocks and (attack.tip_hash ^ honest.tip_hash))
+        else:
+            won = diff < 0 or (det and diff == 0 and (attack.tip_hash ^ honest.tip_hash))
+        if won:
             attacks += 1
             reorg = True
-    print(f"alpha {alpha} seed {seed} det_ties {det} objects {n} intervals {n / W:.6g} attacks {attacks}")
+    print(f"alpha {alpha} seed {seed} det_ties {det} v9 {v9} objects {n} intervals {n / W:.6g} attacks {attacks}")
 
 
 if __name__ == "__main__":

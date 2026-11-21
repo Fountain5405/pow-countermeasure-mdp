@@ -83,3 +83,78 @@ def test_model_matches_exact_game_with_deterministic_ties():
     assert res["deep"] > 1000
     assert abs(res["rate"] - g) < 4 * sigma + 0.01 * g
 
+
+
+# #146 v9 (2026-11-20): a tie goes to the chain with more blocks since the fork, then to the hash
+
+def v9(**kw):
+    return model(ties="v9", **kw)
+
+
+def nxt_of(m, P, state):
+    row = P[HOLD][m.index(*state)]
+    return {tuple(int(v) for v in m.decode_t(j)): p for j, p in zip(row.indices, row.data)}
+
+
+def test_v9_tie_state_encoding():
+    m = v9(b_max=4)
+    assert m.nt == 10 and m.z0 == 4
+    for b in range(-4, 5):
+        for t in (0, 1):
+            z = int(m.z_of_lead(b, t))
+            assert int(m.z_lead(z)) == b
+            assert bool(m.win_tie(z)) == (b > 0 or (b == 0 and t == 1))
+    assert int(m.z_of_lead(-9)) == int(m.z_of_lead(-4)) and int(m.z_of_lead(9)) == int(m.z_of_lead(4))
+
+
+def test_v9_blocks_move_the_lead_and_draw_the_bit_at_zero():
+    m = v9(b_max=4)
+    P, _, _, _ = m.tables()
+    al, pb = m.alpha, 1 / m.w
+    nxt = nxt_of(m, P, (1, 1, 2, 3, 0, int(m.z_of_lead(-1))))
+    assert nxt[(1, 1, 3, 0, 0, int(m.z_of_lead(0, 0)))] == pytest.approx(al * pb / 2)   # attacker block: lead 0,
+    assert nxt[(1, 1, 3, 0, 0, int(m.z_of_lead(0, 1)))] == pytest.approx(al * pb / 2)   # a fresh hash bit
+    assert nxt[(2, 1, 1, 3, 0, int(m.z_of_lead(-2)))] == pytest.approx((1 - al) * pb)   # honest block: -2
+    assert nxt[(1, 1, 3, 4, 0, int(m.z_of_lead(-1)))] == pytest.approx(al * (1 - pb))   # shares keep z
+    assert sum(nxt.values()) == pytest.approx(1.0)
+    nxt = nxt_of(m, P, (1, 1, 2, 3, 0, int(m.z_of_lead(4))))
+    assert nxt[(1, 1, 3, 0, 0, int(m.z_of_lead(4)))] == pytest.approx(al * pb)          # clamped at +4
+    nxt = nxt_of(m, P, (1, 1, 2, 3, 0, int(m.z_of_lead(0, 1))))
+    assert nxt[(2, 1, 1, 3, 0, int(m.z_of_lead(-1)))] == pytest.approx((1 - al) * pb)   # the bit leaves with 0
+
+
+def test_v9_ties_go_to_the_chain_with_more_blocks():
+    m = v9(b_max=4)
+    P, _, _, legal = m.tables()
+    tie = lambda z: m.index(3, 1, 0, 2, 0, int(z))
+    assert legal[REVEAL][tie(m.z_of_lead(1))]
+    assert not legal[REVEAL][tie(m.z_of_lead(-1))]
+    assert legal[REVEAL][tie(m.z_of_lead(0, 1))]
+    assert not legal[REVEAL][tie(m.z_of_lead(0, 0))]
+    # a won tie (here by height) publishes one share fewer, and the next race starts level (z0)
+    row = P[REVEAL][m.index(3, 1, 2, 5, 0, int(m.z_of_lead(2)))]
+    assert tuple(int(v) for v in m.decode_t(row.indices[0])) == (0, 0, 2, 2, 0, m.z0)
+    assert m.exact_tie_win((5, 1, 0, 5, 3, 0, 4), 0)              # a 5 > h 3
+    assert not m.exact_tie_win((3, 1, 0, 5, 5, 0, 4), 1)          # a 3 < h 5: the hash does not matter
+    assert m.exact_tie_win((4, 1, 0, 5, 4, 0, 4), 1) and not m.exact_tie_win((4, 1, 0, 5, 4, 0, 4), 0)
+
+
+def test_v9_never_hurts_the_attacker_against_honest_ties():
+    rates = {}
+    for ties in ("honest", "v9"):
+        m = model(ties=ties, q_max=0)
+        P, r, d, legal = m.tables()
+        _, g, _ = solve_tables(P, r, d, legal, m.start, cur=m.initial_policy())
+        rates[ties] = g
+    assert rates["v9"] >= rates["honest"] - 1e-12
+
+
+def test_model_matches_exact_game_v9():
+    # the optimal v9 policy run through the exact game (unclamped block counts, no window): within 4 sigma
+    m = v9(x_min=-40, x_max=40, p_max=24, q_max=0)
+    P, r, d, legal = m.tables()
+    policy, g, _ = solve_tables(P, r, d, legal, m.start, cur=m.initial_policy())
+    res = exact_rate(m, policy, 2_000_000, seed=3, window=False)
+    sigma = np.sqrt(res["deep"]) / (res["objects"] / m.w)
+    assert res["deep"] > 1000
+    assert abs(res["rate"] - g) < 4 * sigma + 0.01 * g

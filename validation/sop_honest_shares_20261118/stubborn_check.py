@@ -13,6 +13,9 @@ fixed policy; its rate comes from the stationary distribution (no sampling).
 --det-ties (2026-11-19): #146's deterministic ties as his updated simulator
 plays them: at depth the attacker reveals when ahead or at a tie it wins
 (tie bit t = 1), and races on through a tie it loses instead of giving up.
+--v9 (2026-11-21): #146 v9's ties (more blocks since the fork wins, then the
+hash), the same attacker; --b-max sets the model's block-lead clamp. Under the
+count rule the honest pending count does not matter: run with --q-max 0.
 
 His simulator's rates (2026-11-18, box90 and tr, block interval = mean time to
 any block): alpha 0.45 4.37e-3 +- 8e-6; 0.40 1.16e-4 +- 1.7e-6; 1/3
@@ -32,8 +35,8 @@ def stubborn_policy(m: TightSoP, s: int) -> np.ndarray:
     h, a1, x, pa, ph, t = m.decode_t(np.arange(m.n))
     pol = np.full(m.n, HOLD)
     pol[((h >= 1) | (a1 == 1)) & (x < -s)] = GIVE_UP
-    if m.ties == "deterministic":
-        pol[(h >= m.min_depth) & (a1 == 1) & ((x > 0) | ((x == 0) & (t == 1)))] = REVEAL
+    if m.ties != "honest":
+        pol[(h >= m.min_depth) & (a1 == 1) & ((x > 0) | ((x == 0) & m.win_tie(t)))] = REVEAL
     else:
         pol[(h >= m.min_depth) & (x == 0)] = GIVE_UP
         pol[(h >= m.min_depth) & (x > 0) & (a1 == 1)] = REVEAL
@@ -50,11 +53,13 @@ def main():
     p.add_argument("--p-max", type=int, default=64)
     p.add_argument("--q-max", type=int, default=48)
     p.add_argument("--det-ties", action="store_true")
+    p.add_argument("--v9", action="store_true")
+    p.add_argument("--b-max", type=int, default=8)
     a = p.parse_args()
     t0 = time.time()
     m = TightSoP(a.alpha, min_depth=a.min_depth, x_min=a.x_min, x_max=a.x_max, p_max=a.p_max, q_max=a.q_max,
                  own_pending="count", honest_shares=True, publish_all_on_reveal=True,
-                 ties="deterministic" if a.det_ties else "honest")
+                 ties="v9" if a.v9 else ("deterministic" if a.det_ties else "honest"), b_max=a.b_max)
     P, r, d, legal = m.tables()
     pol = stubborn_policy(m, a.stubbornness)
     assert legal[pol, np.arange(m.n)].all()
