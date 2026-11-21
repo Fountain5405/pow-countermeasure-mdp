@@ -35,6 +35,13 @@ favour:
               honest branch has a second block (its weight past the first
               block can reach 32 only then).
 
+`honest_pass` (2026-11-21, default 2) is the honest block count at which
+"attacker" counts the honest side past the window. Only 2 is a relaxation;
+3 or 4 are heuristics (the honest side passes with about 30 objects of
+weight per two blocks), which may yield policies that rely less on reveals
+the true window forbids. Whatever model a policy comes from, its replay in
+the exact game is what it earns.
+
 The model's optimum is therefore an optimistic estimate of the attacker's
 revenue (the window relaxation; the caps and the x clamp act both ways and
 are checked by widening them). exact_share runs the optimal policy in the
@@ -69,6 +76,7 @@ class RevenueSoP:
     p_max: int = 48
     ties: str = "v9"          # "honest", "deterministic" (#146 of 2026-11-18) or "v9" (of 2026-11-20)
     window: str = "attacker"  # "none" or "attacker" (see the module docstring)
+    honest_pass: int = 2      # "attacker": the honest side counts as past the window at this many blocks
 
     def __post_init__(self):
         if self.ties not in ("honest", "deterministic", "v9"):
@@ -80,7 +88,7 @@ class RevenueSoP:
         tri = []
         for a in range(self.a_max + 1):
             for h in range(self.h_max + 1):
-                if self.window == "none" or h >= 2:
+                if self.window == "none" or h >= self.honest_pass:
                     ks = [WINDOW]
                 elif a <= 1:
                     ks = [0]                           # nothing past the attacker's first block yet
@@ -140,7 +148,7 @@ class RevenueSoP:
             k_att = k_hon = k
         else:
             k_att = np.where(a >= 1, np.minimum(k + 1 + pa, WINDOW), k)
-            k_hon = np.where(h + 1 >= 2, WINDOW, k)
+            k_hon = np.where(h + 1 >= self.honest_pass, WINDOW, k)
         coins = [(0, 1.0)] if self.nt == 1 else [(0, 0.5), (1, 0.5)]   # a block redraws the tie bit
         nxt = [
             (self.index(a, h, k, clamp(x + 1), np.minimum(pa + 1, self.p_max), t), al * (1 - pb)),
@@ -192,7 +200,7 @@ class RevenueSoP:
         """Index of an exact sop_rules state (a, D, xa, pa, h, xh, ph) with tie bit t."""
         a, D, xa, pa, h, xh, ph = s
         a_, h_ = min(a, self.a_max), min(h, self.h_max)
-        if self.window == "none" or h_ >= 2 or max(xa, xh) >= WINDOW:
+        if self.window == "none" or h_ >= self.honest_pass or max(xa, xh) >= WINDOW:
             k = WINDOW
         elif a_ <= 1:
             k = 0
@@ -271,6 +279,8 @@ def main(argv=None) -> int:
     p.add_argument("--p-max", type=int, default=48)
     p.add_argument("--ties", choices=["honest", "deterministic", "v9"], default="v9")
     p.add_argument("--window", choices=["none", "attacker"], default="attacker")
+    p.add_argument("--honest-pass", type=int, default=2,
+                   help="attacker window: honest blocks at which the honest side counts as past (2 = relaxation)")
     p.add_argument("--save-policy")
     p.add_argument("--no-profile", action="store_true", help="skip the stationary-distribution check of g")
     p.add_argument("--exact-objects", type=int, default=0,
@@ -279,7 +289,7 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
 
     m = RevenueSoP(args.alpha, a_max=args.a_max, h_max=args.h_max, x_min=args.x_min, x_max=args.x_max,
-                   p_max=args.p_max, ties=args.ties, window=args.window)
+                   p_max=args.p_max, ties=args.ties, window=args.window, honest_pass=args.honest_pass)
     P, r, d, legal = m.tables()
     out = {"model": "sop_revenue", **vars(args), "states": m.n, "build_s": round(m.build_s, 1)}
     t0 = time.time()

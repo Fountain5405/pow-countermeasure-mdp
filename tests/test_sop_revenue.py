@@ -81,3 +81,15 @@ def test_model_matches_exact_game_without_the_window():
     res = exact_share(m, policy, 2_000_000, seed=5, window=False)
     assert res["reveals"] > 100
     assert abs(res["share"] - g) < 0.01
+
+
+def test_a_later_honest_pass_restricts_the_attacker():
+    m3 = model(honest_pass=3)
+    assert m3.tri_index[2, 2, 10] >= 0 and m3.tri_index[2, 3, 10] == -1
+    P, _, _, legal = m3.tables()
+    assert not legal[REVEAL][m3.index(2, 2, 5, 2, 0, 0)]          # past only at the third honest block
+    row = P[HOLD][m3.index(2, 2, 5, 3, 4, 0)]
+    nxt = {tuple(int(v) for v in m3.decode(j)) for j in row.indices}
+    assert (2, 3, WINDOW, 2, 4, 0) in nxt
+    g2, g3 = solve(model())[1], solve(m3)[1]
+    assert g3 <= g2 + 1e-12 and g3 >= 0.45 - 1e-12
