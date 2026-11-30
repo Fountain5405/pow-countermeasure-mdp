@@ -16,17 +16,33 @@ countermeasures in Monero"
    deeper than Monero's 10-block lock);
 3. report the length and frequency of the attacker's reorgs directly.
 
-## Status
+## Status (2026-11-30)
 
-| Protocol | Revenue | Disruption | Reference values reproduced |
+| Protocol | Revenue | Disruption (reorgs of 11+ blocks) | Checked against |
 |---|---|---|---|
-| Nakamoto (longest chain) | yes | yes, with a reorg-depth histogram | Sapirshtein-Sompolinsky-Zohar 0.37077 (alpha 0.35, gamma 0) |
-| Share or Perish (MRL #146) | no | yes, reorgs at or above a depth threshold | its policies run in the exact SoP game agree within 1.4 % at 11+ blocks |
-| Publish or Perish, reward splitting, proportional splitting, uniform / smallest-hash / unpredictable-deterministic tie-breaking, Fruitchains, Subchains | planned | planned | Zhang & Preneel (2019), Aumayr et al. (2026) |
+| Nakamoto (longest chain) | yes | yes, with a reorg-depth histogram | Sapirshtein, Sompolinsky and Zohar (2016): 0.37077 at alpha 0.35, gamma 0 |
+| Publish or Perish; reward splitting (RS) and proportional reward splitting (PRS); uniform, unpredictable-deterministic and smallest-hash tie-breaking; Fruitchains; Subchains | yes | yes | Zhang & Preneel (2019): all 71 published revenue values, to 8e-5 |
+| Share or Perish (MRL #146) | yes (`sop_revenue`). The model approximates #146's window, so its value is not a bound; each policy is judged by its replay in the exact game: what that policy earns, a lower bound on the optimal attacker | yes (`sop_tight`), under each of the three tie rules #146 has had | tevador's fixed attacker, played in his own v9 logic, within 2 sigma of the model; optimal policies replayed in the exact game within about 1 sigma |
 
-Results so far, with their derivations and data, are written up in the
-monerosim repository: `studies/sop/docs/20261113_countermeasure_mdp_plan.md`
-(<https://github.com/Fountain5405/monerosim>).
+The second stage (`second_stage.py`) gives, among the revenue-optimal
+policies, the fewest and the most deep reorgs.
+
+## Results
+
+The findings are written up in the monerosim repository
+(<https://github.com/Fountain5405/monerosim>), in `studies/sop/STATUS.md`:
+- section 1: Share or Perish under #146's current rules (the revenue
+  threshold, deep-reorg rates against Nakamoto, the tie rules, the reorg
+  depths of the revenue-maximising attacker);
+- section 3: every countermeasure in one framework (the 2026-11-18 grid of
+  804 exact solves, the second stage, and three published values that differ
+  from exact solves of their authors' own models).
+
+Each run's data and full tables are under
+`studies/sop/data/countermeasures/` there, one directory per run with a
+README. The derivations are in the dated plan
+`studies/sop/docs/20261113_countermeasure_mdp_plan.md`; where it and
+STATUS.md differ, STATUS.md is current.
 
 ## Layout
 
@@ -37,13 +53,25 @@ monerosim repository: `studies/sop/docs/20261113_countermeasure_mdp_plan.md`
   for the disruption objective: pto's PTOSolver, through mdptoolbox-roi,
   misreports very small rates.
 - `pcmdp/nakamoto.py`: Nakamoto consensus (pto's Bitcoin model with reorg tags).
+- `pcmdp/pop.py`, `pcmdp/reward_splitting.py` (RS, PRS),
+  `pcmdp/tie_breaking.py`, `pcmdp/fruitchains.py`, `pcmdp/subchains.py`:
+  ports of Zhang & Preneel's and Aumayr et al.'s MATLAB models, with reorg
+  tags.
+- `pcmdp/second_stage.py`: the deep reorgs of the revenue-optimal attacker,
+  from fewest to most.
 - `pcmdp/sop_walk.py`, `pcmdp/sop_tight.py`: Share or Perish for the
   disruption objective. The tight model keeps both sides' pending shares and
   leaves out only SoP's 32-object window, which does not bind at 11+ blocks.
+  `--ties honest | deterministic | v9` picks the tie rule (every tie to the
+  honest chain; #146's 2026-11-18 hash rule; its current v9 rule).
+- `pcmdp/sop_revenue.py`: Share or Perish for the revenue objective. Both
+  block counts are capped, and at a cap the attacker must settle. `--window`
+  and `--honest-pass` choose the approximation of #146's window.
 - `pcmdp/sop_rules.py`: the exact SoP game rules, for checking policies.
 - `pcmdp/solve.py`: command-line driver, one JSON line per solve.
 - `pcmdp/vendor/`: pto-selfish-mining's MDP base (MIT), see `VENDOR.md`.
-- `scripts/`: one-off checks.
+- `scripts/`: checks against the reference implementations (`check_*.py`)
+  and the 2026-11-17 grid with its tables (`scripts/grid/`).
 
 ## Running
 
@@ -58,6 +86,9 @@ OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 python -m pytest -q
 ```
 
 The tight SoP model at those caps has 1.2 M states and peaks near 14 GB.
+`python -m pcmdp.sop_revenue --help` lists the revenue model's caps and
+options. scipy's sparse LU (SuperLU) fails at a few million states (its
+32-bit index, or the factor's fill), so keep the caps modest.
 
 ## Licence
 
