@@ -1,0 +1,8 @@
+pymdptoolbox-roi 4.1.5, numpy 2.5.5; BitcoinModel(alpha=0.35, gamma=0.0, max_fork=20); PTOSolver H=1e5, epsilon=1e-05
+c=  1e+00  iters=   6  reach=  577  illegal=    0  diff=    0  rev=0.370419  pto_value/c=0.370406  (0.2 s)
+c=  1e-04  iters=   5  reach=  580  illegal=    0  diff=   48  rev=0.370419  pto_value/c=0.370406  (0.2 s)
+c=  1e-06  iters=   5  reach=  551  illegal=    0  diff=   45  rev=0.370419  pto_value/c=0.370406  (0.2 s)
+c=  1e-07  iters=   1  reach=    1  illegal=    1  diff=    1  rev=nan  pto_value/c=0.000000  (0.2 s)
+c=  1e-08  iters=   1  reach=    1  illegal=    1  diff=    1  rev=nan  pto_value/c=0.000000  (0.2 s)
+c=  1e-09  iters=   1  reach=    1  illegal=    1  diff=    1  rev=nan  pto_value/c=0.000000  (0.2 s)
+c=  1e-10  iters=   1  reach=    1  illegal=    1  diff=    1  rev=nan  pto_value/c=0.000000  (0.2 s)
