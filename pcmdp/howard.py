@@ -19,7 +19,10 @@ alpha) both trigger: on the SoP walk model at alpha 0.25 PTO reported
 the final state, so an illegal action looks like a reward-0 termination; at
 rates below about 1e-6 it returns policies that take illegal actions. Above
 that its policies were optimal and its values ran about 10/H low (two
-independent reviews, 2026-11-17, validation/reviews_20261117/).
+re-checks by AI agents we ran, not external reviews, 2026-11-17,
+validation/reviews_20261117/). 2026-12-01: the Krylov solvers are not needed
+for the failure; pymdptoolbox-roi 4.1.5 (2020, spsolve) fails at the same
+reward scale, and with epsilon 1e-15 it does not (validation/pto_scale_20261201/).
 
 Assumes the policies visited are unichain (every state leads back to the
 start state), which holds for the models here: give-up and adopt return to it.
