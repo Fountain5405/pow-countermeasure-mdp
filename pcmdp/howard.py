@@ -10,6 +10,16 @@ g), and the improvement step picks argmax_a r(s,a) - g d(s,a) + (P_a h)(s),
 keeping the current action on ties. It stops only when the policy stops
 changing.
 
+References (added 2026-12-02): this is the standard policy-iteration
+algorithm for the average-reward criterion. R. A. Howard, "Dynamic
+Programming and Markov Processes" (MIT Press, 1960) introduced it. M. L.
+Puterman, "Markov Decision Processes: Discrete Stochastic Dynamic Programming"
+(Wiley, 1994, doi:10.1002/9780470316887) covers it in chapter 8 (average
+reward; policy iteration in unichain models; relative value iteration, which
+is what MDPtoolbox's mdp_relative_value_iteration implements) and the
+reward-per-unit-time (ratio) objective in chapter 11 (semi-Markov decision
+processes). Here d plays the role of the time spent in a state.
+
 Why not pto's PTOSolver here: mdptoolbox-roi evaluates sparse policies with
 Krylov solvers at rtol 1e-7 and stops policy iteration once
 span(V - Vprev) < epsilon. With tiny rewards (the disruption objective at low
