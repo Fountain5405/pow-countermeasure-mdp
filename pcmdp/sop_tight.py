@@ -53,6 +53,14 @@ b > 0. A tie is won when b > 0 or (b = 0 and t = 1). The clamp only matters
 for a lead that leaves [-b_max, b_max] and comes back; check it with a wider
 b_max.
 
+Deep-reorg margin (2026-12-02, `deep_margin=M`, a countermeasure proposal, not part of #146): a
+node switches to a chain that would disconnect min_depth or more of its blocks only if the chain's
+objective lead exceeds M objects (lead > M; a tie never suffices). Shallower reorgs are unchanged.
+Under "count" such a reveal publishes the k = max(0, pa - x + 1 + M) pending shares it needs and
+carries pa' = min(pa, x - 1 - M). M = 0 is the model without the margin (identical tables). The
+rule is local to each node; the model has one honest node, so it cannot show the path-dependent
+splits a margin could hold apart in a real network.
+
 A reveal is accepted iff x - pa > 0 (sop_mdp's D > ph). The only departures
 from the exact game left:
 - the window (no reveal before 32 objects past a branch's first block) is
@@ -101,10 +109,14 @@ class TightSoP:
     # (hash); "v9": #146 v9 of 2026-11-20 (more blocks since the fork wins, then the hash)
     ties: str = "honest"
     b_max: int = 8               # v9: the attacker's block lead is clamped to [-b_max, b_max]
+    # 2026-12-02: a reorg of min_depth or more blocks needs an objective lead > deep_margin (0: off)
+    deep_margin: int = 0
 
     def __post_init__(self):
         if self.own_pending not in ("ignore", "count"):
             raise ValueError("own_pending must be 'ignore' or 'count'")
+        if self.deep_margin < 0:
+            raise ValueError("deep_margin must be >= 0")
         if self.ties not in ("honest", "deterministic", "v9"):
             raise ValueError("ties must be 'honest', 'deterministic' or 'v9'")
         self.nt = {"honest": 1, "deterministic": 2, "v9": 2 * self.b_max + 2}[self.ties]
@@ -168,10 +180,15 @@ class TightSoP:
     def decode(self, idx):
         return self.decode_t(idx)[:5]
 
-    def accept(self, x, pa, t=None):
+    def accept(self, x, pa, t=None, h=None):
+        """Would the network accept a reveal? With h given and deep_margin > 0, a reveal of
+        h >= min_depth needs lead > deep_margin."""
         lead = x if self.own_pending == "count" else x - pa
         t = self.z0 if t is None else t
-        return (lead > 0) | ((lead == 0) & self.win_tie(t))
+        ok = (lead > 0) | ((lead == 0) & self.win_tie(t))
+        if h is not None and self.deep_margin > 0:
+            ok = np.where(np.asarray(h) >= self.min_depth, lead > self.deep_margin, ok)
+        return ok
 
     @property
     def start(self) -> int:
@@ -233,6 +250,9 @@ class TightSoP:
         if self.own_pending == "count" and not self.legacy_carry:
             # with a won tie available (t = 1) the attacker needs equality only: one share fewer
             pa_r = np.clip(np.minimum(pa, x - 1 + self.win_tie(t).astype(int)), 0, None)
+            if self.deep_margin > 0:   # a deep reveal needs lead > M: k = pa - x + 1 + M published
+                deep_r = np.clip(np.minimum(pa, x - 1 - self.deep_margin), 0, None)
+                pa_r = np.where(h >= self.min_depth, deep_r, pa_r)
         reveal_to = self.index(zeros, zeros, clamp(pa_r), pa_r, zeros)
         if self.publish_all_on_reveal:   # everything public: both tips hold the same pa shares
             reveal_to = self.index(zeros, zeros, zeros, pa, np.minimum(pa, self.q_max))
@@ -248,7 +268,7 @@ class TightSoP:
         P = [P_hold, one(reveal_to), one(give_up_to), one(publish_to)]
         legal = np.zeros((4, n), bool)
         legal[HOLD] = True
-        legal[REVEAL] = (a1 == 1) & (h >= 1) & self.accept(x, pa, t)
+        legal[REVEAL] = (a1 == 1) & (h >= 1) & self.accept(x, pa, t, h)
         legal[GIVE_UP] = (h >= 1) | (a1 == 1)
         legal[PUBLISH] = (a1 == 1) & (h == 0)
         r = np.zeros((4, n))
@@ -264,7 +284,7 @@ class TightSoP:
         pol = np.full(self.n, HOLD)
         pol[(a1 == 1) & (h == 0)] = PUBLISH
         pol[((h >= 1) | (a1 == 1)) & (x < -10)] = GIVE_UP
-        pol[(a1 == 1) & (h >= self.min_depth) & self.accept(x, pa, t)] = REVEAL
+        pol[(a1 == 1) & (h >= self.min_depth) & self.accept(x, pa, t, h)] = REVEAL
         return pol
 
 
@@ -336,6 +356,9 @@ def exact_rate(model: TightSoP, policy, objects: int, seed: int = 1, window: boo
         lead = D + (pa if model.own_pending == "count" else 0) - ph
         tie_win = model.exact_tie_win(s, t)
         accepted = a >= 1 and (M.past_window(s) or not window) and (lead > 0 or (lead == 0 and tie_win))
+        margin = model.deep_margin if h >= model.min_depth else 0
+        if margin > 0:
+            accepted = a >= 1 and (M.past_window(s) or not window) and lead > margin
         if act == REVEAL and not accepted:
             act = HOLD
         if act == PUBLISH and not (a >= 1 and h == 0):
@@ -345,7 +368,7 @@ def exact_rate(model: TightSoP, policy, objects: int, seed: int = 1, window: boo
             if model.publish_all_on_reveal:
                 s = (0, 0, 0, pa, 0, 0, pa)
             else:
-                s = M.do_reveal(s, model.own_pending == "count", tie_win=tie_win)[0]
+                s = M.do_reveal(s, model.own_pending == "count", tie_win=tie_win, margin=margin)[0]
             t = 0
         elif act == PUBLISH:
             s = M.do_publish(s, model.honest_shares)[0]
@@ -378,6 +401,9 @@ def main(argv=None) -> int:
                    help="deterministic: #146 section 5.1 of 2026-11-18 (hash of the tips); "
                         "v9: #146 v9 of 2026-11-20 (more blocks since the fork wins a tie, then the hash)")
     p.add_argument("--b-max", type=int, default=8, help="v9: clamp of the attacker's block lead")
+    p.add_argument("--deep-margin", type=int, default=0,
+                   help="2026-12-02 proposal: a reorg of --min-depth or more blocks needs an objective lead "
+                        "> this many objects (0: off, #146 as written)")
     p.add_argument("--save-policy")
     p.add_argument("--load-policy", help="skip the solve: read the policy from this .npz (profile and exact checks)")
     p.add_argument("--no-profile", action="store_true", help="skip the stationary-distribution check of g")
@@ -387,7 +413,8 @@ def main(argv=None) -> int:
 
     m = TightSoP(args.alpha, min_depth=args.min_depth, x_min=args.x_min, x_max=args.x_max,
                  p_max=args.p_max, q_max=args.q_max, own_pending=args.own_pending,
-                 honest_shares=args.honest_shares, ties=args.ties, b_max=args.b_max)
+                 honest_shares=args.honest_shares, ties=args.ties, b_max=args.b_max,
+                 deep_margin=args.deep_margin)
     P, r, d, legal = m.tables()
     out = {"model": "sop_tight", **vars(args), "states": m.n, "build_s": round(m.build_s, 1)}
     t0 = time.time()
