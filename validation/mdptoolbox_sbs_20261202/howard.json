@@ -1,0 +1,1 @@
+{"model": "sop_revenue", "alpha": 0.45, "a_max": 3, "h_max": 3, "x_min": -12, "x_max": 12, "p_max": 12, "ties": "v9", "window": "attacker", "states": 89700, "actions": 4, "g_howard": 0.49447732755954393, "howard_iterations": 9, "howard_solve_s": 4.3, "legal_state_actions": 179400, "r_max": 3.0, "d_max": 3.0}

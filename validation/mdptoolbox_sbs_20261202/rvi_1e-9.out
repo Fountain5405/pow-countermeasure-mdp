@@ -1,0 +1,21 @@
+STEP eps=1e-09 rho=0.5000000 avg=-2.419e-04 cpu=3.3
+STEP eps=1e-09 rho=0.2500000 avg=1.198e-02 cpu=3.0
+STEP eps=1e-09 rho=0.3750000 avg=5.543e-03 cpu=3.2
+STEP eps=1e-09 rho=0.4375000 avg=2.581e-03 cpu=3.2
+STEP eps=1e-09 rho=0.4687500 avg=1.130e-03 cpu=3.3
+STEP eps=1e-09 rho=0.4843750 avg=4.433e-04 cpu=3.3
+STEP eps=1e-09 rho=0.4921875 avg=1.003e-04 cpu=3.3
+STEP eps=1e-09 rho=0.4960938 avg=-7.081e-05 cpu=3.3
+STEP eps=1e-09 rho=0.4941406 avg=1.475e-05 cpu=3.3
+STEP eps=1e-09 rho=0.4951172 avg=-2.803e-05 cpu=3.3
+STEP eps=1e-09 rho=0.4946289 avg=-6.641e-06 cpu=3.3
+STEP eps=1e-09 rho=0.4943848 avg=4.055e-06 cpu=3.3
+STEP eps=1e-09 rho=0.4945068 avg=-1.293e-06 cpu=3.3
+STEP eps=1e-09 rho=0.4944458 avg=1.381e-06 cpu=3.3
+STEP eps=1e-09 rho=0.4944763 avg=4.401e-08 cpu=3.3
+STEP eps=1e-09 rho=0.4944916 avg=-6.245e-07 cpu=3.3
+STEP eps=1e-09 rho=0.4944839 avg=-2.902e-07 cpu=3.3
+STEP eps=1e-09 rho=0.4944801 avg=-1.231e-07 cpu=3.3
+STEP eps=1e-09 rho=0.4944782 avg=-3.955e-08 cpu=3.3
+STEP eps=1e-09 rho=0.4944773 avg=2.230e-09 cpu=3.3
+RESULT eps=1e-09 share_lo=0.4944773 share_hi=0.4944782 g_howard=0.4944773 diff=4.21e-07 steps=20 secs=66 same_action=1.0000 illegal_actions=0
