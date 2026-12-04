@@ -48,6 +48,66 @@ are checked by widening them). exact_share runs the optimal policy in the
 exact game with the true window: what that attacker really earns, a lower
 bound on the optimum. Together they bracket the optimal attacker.
 
+`announce` (2026-12-04, off by default; with it off the tables are those of
+commit 182f012) adds a reveal inside the window, which neither window choice
+has. Inside the window #146 scores a fork subjectively (sections 3.4 and
+5.1, Tables 3-5): shares embedded in the attacker's blocks past its first
+count if the attacker announces them level by level ahead of the blocks.
+While the honest branch has one block, the attacker's subjective lead is
+k - u, with one more state variable:
+
+  u     the honest fork-point shares that the honest first block embeds and
+        the attacker's first block does not: 0..31, and 32 (U_OUT) for "this
+        model accepts no in-window reveal" (32 or more such shares, or the
+        honest first block came before the attacker's; see the limits).
+        Kept only where h <= 1 and k < 32; every race starts with u = 0.
+
+Under hold: an honest share before either first block adds 1 to u if the
+attacker holds that slot privately (x > 0: the share does not join the
+attacker's pending shares; `shared` is the other case); an honest share
+after the attacker's first block and before the honest one adds 1; an honest
+block with a = 0 sets u = 32; shares after the honest first block leave u
+(the honest pending shares score nothing, as do the attacker's first block's
+own shares); u is dropped at the honest second block and when k reaches 32.
+
+The in-window reveal is the REVEAL action in the states with h = 1, a >= 1
+and k < 32, where the ordinary reveal is never legal. It is legal iff k > u,
+or k = u with a won tie (tie_win: under "v9" more blocks, so a >= 2, or
+a = 1 with u = 0 and the hash bit, a win that needs no announcement). It
+settles the attacker's a blocks and starts the next race as a publish does
+(all pa stay private, x = pa). Shadow's per-node decision records agree with
+"k > u at h = 1" (135 decisions in 65 forks) and with the tie going to the
+taller chain (one fork), 2026-12-04; the equal-height hash tie at a = 1 is
+#146's text and was not seen there, so `match_tie` = False removes it alone
+(the tie at a >= 2 and the ties past the window stay).
+
+Limits of this first version. In the attacker's favour:
+  - #146's d-second gaps between the announcements of successive levels are
+    free: the attacker neither waits nor risks an honest block during them;
+  - the announcements are taken to reach every node (#146 section 2.3 does
+    not relay alternate shares; the Shadow attacker sends them itself).
+Against the attacker (each removes something #146 allows):
+  - an honest share within d of its block scores nothing in #146 and counts
+    in u here;
+  - only h = 1: no in-window reveal once the honest branch has a second
+    block;
+  - no in-window reveal when the honest first block came before the
+    attacker's (u = 32). In #146 only the attacker's first block is then
+    late, and its later blocks still score;
+  - the attacker cannot publish its fork-point shares. They score nothing in
+    the window and each costs one u when an honest share takes its slot;
+  - the pending shares stay private at an in-window reveal.
+Neither way: every object weighs 1, so per-height difficulty differences
+are ignored (they decided one exact tie in the Shadow records).
+So the option's optimum is an estimate, not a bound. exact_share replays an
+announce policy in the exact game with the true window and this same
+in-window rule (u is tracked beside the exact state); that number is what
+the policy earns under the rule, with the first two limits still in it.
+u multiplies the states on its slices by 33: 2,710,500 states where 182f012
+has 89,700 (caps 3, x in [-12, 12], p_max 12). That is beyond howard's LU
+(no result in 3 minutes, 2026-12-04); ratio_vi.solve_tables_vi (--solver vi)
+solves it by sweeps.
+
 The objective is the ratio g = E[attacker main-chain blocks] / E[main-chain
 blocks], solved by howard.solve_tables with r = attacker blocks and d = all
 blocks settled by a transition.
@@ -63,6 +123,7 @@ from scipy.sparse import csr_matrix
 from .sop_tight import ACTION_NAMES, GIVE_UP, HOLD, PUBLISH, REVEAL, profile  # noqa: F401
 
 WINDOW = 32      # sop_rules.WINDOW: K - w objects past a branch's first block
+U_OUT = WINDOW   # announce: the value of u at which no in-window reveal can be accepted (k < WINDOW)
 
 
 @dataclass
@@ -77,12 +138,16 @@ class RevenueSoP:
     ties: str = "v9"          # "honest", "deterministic" (#146 of 2026-11-18) or "v9" (of 2026-11-20)
     window: str = "attacker"  # "none" or "attacker" (see the module docstring)
     honest_pass: int = 2      # "attacker": the honest side counts as past the window at this many blocks
+    announce: bool = False    # in-window reveals by share announcement (state u; see the module docstring)
+    match_tie: bool = True    # announce: the in-window hash tie at a = 1 (u = 0) is a win
 
     def __post_init__(self):
         if self.ties not in ("honest", "deterministic", "v9"):
             raise ValueError("ties must be 'honest', 'deterministic' or 'v9'")
         if self.window not in ("none", "attacker"):
             raise ValueError("window must be 'none' or 'attacker'")
+        if self.announce and self.window == "none":
+            raise ValueError("announce needs window='attacker' (window='none' has no in-window states)")
         self.nt = 1 if self.ties == "honest" else 2
         # the valid (a, h, k) triples; k = WINDOW is "past the window"
         tri = []
@@ -98,12 +163,28 @@ class RevenueSoP:
         self.tri = np.array(tri, dtype=np.int64).reshape(-1, 3)
         self.tri_index = np.full((self.a_max + 1, self.h_max + 1, WINDOW + 1), -1, dtype=np.int64)
         self.tri_index[self.tri[:, 0], self.tri[:, 1], self.tri[:, 2]] = np.arange(len(self.tri))
+        self.tri_u = np.zeros(len(self.tri), dtype=np.int64)
+        if self.announce:
+            # a triple with h <= 1 and k < WINDOW becomes U_OUT + 1 consecutive rows, one per u;
+            # tri_index points at its u = 0 row, so index(...) without u is unchanged in meaning
+            reps = np.where(self._has_u(self.tri[:, 1], self.tri[:, 2]), U_OUT + 1, 1)
+            first = np.cumsum(reps) - reps
+            self.tri_index[self.tri[:, 0], self.tri[:, 1], self.tri[:, 2]] = first
+            self.tri_u = np.arange(reps.sum()) - np.repeat(first, reps)
+            self.tri = np.repeat(self.tri, reps, axis=0)
         self.k0 = WINDOW if self.window == "none" else 0
         self.nx, self.np_ = self.x_max - self.x_min + 1, self.p_max + 1
         self.n = len(self.tri) * self.nx * self.np_ * self.nt
 
-    def index(self, a, h, k, x, pa, t=0):
+    @staticmethod
+    def _has_u(h, k):
+        return (np.asarray(h) <= 1) & (np.asarray(k) < WINDOW)
+
+    def index(self, a, h, k, x, pa, t=0, u=0):
+        """u is used only with announce and only where the state has it (h <= 1, k < WINDOW)."""
         tri = self.tri_index[a, h, k]
+        if self.announce:
+            tri = tri + np.where((tri >= 0) & self._has_u(h, k), u, 0)
         return ((tri * self.nx + (np.asarray(x) - self.x_min)) * self.np_ + pa) * self.nt + t
 
     def decode(self, idx):
@@ -114,6 +195,10 @@ class RevenueSoP:
         x = idx % self.nx + self.x_min
         tri = self.tri[idx // self.nx]
         return tri[..., 0], tri[..., 1], tri[..., 2], x, pa, t
+
+    def decode_u(self, idx):
+        """u of each state (0 where the state has none, and always without announce)."""
+        return self.tri_u[np.asarray(idx) // (self.nt * self.np_ * self.nx)]
 
     @property
     def start(self) -> int:
@@ -129,6 +214,11 @@ class RevenueSoP:
 
     def accept(self, a, h, k, x, t):
         return (a >= 1) & (h >= 1) & (k == WINDOW) & ((x > 0) | ((x == 0) & self.tie_win(a, h, t)))
+
+    def accept_in_window(self, a, h, k, u, t):
+        """announce: the in-window reveal, one honest block against the attacker's announced weight."""
+        tie = self.tie_win(a, h, t) & ((np.asarray(a) >= 2) | self.match_tie)
+        return (a >= 1) & (h == 1) & (k < WINDOW) & ((k > u) | ((k == u) & tie))
 
     def tables(self):
         """P (list of csr, one per action), r, d, legal (arrays actions x n)."""
@@ -150,14 +240,21 @@ class RevenueSoP:
             k_att = np.where(a >= 1, np.minimum(k + 1 + pa, WINDOW), k)
             k_hon = np.where(h + 1 >= self.honest_pass, WINDOW, k)
         coins = [(0, 1.0)] if self.nt == 1 else [(0, 0.5), (1, 0.5)]   # a block redraws the tie bit
+        # announce: u after an honest share (u_hs) and after an honest block (u_hb); the attacker's
+        # objects leave it. index() drops u where the next state has none (h = 2 or k = WINDOW)
+        u = u_hs = u_hb = 0
+        if self.announce:
+            u = self.decode_u(np.arange(n))
+            u_hs = np.where((h == 0) & ((a >= 1) | (shared == 0)), np.minimum(u + 1, U_OUT), u)
+            u_hb = np.where((h == 0) & (a == 0), U_OUT, u)
         nxt = [
-            (self.index(a, h, k, clamp(x + 1), np.minimum(pa + 1, self.p_max), t), al * (1 - pb)),
-            (self.index(a, h, k, clamp(x - 1 + shared), np.minimum(pa + shared, self.p_max), t),
+            (self.index(a, h, k, clamp(x + 1), np.minimum(pa + 1, self.p_max), t, u), al * (1 - pb)),
+            (self.index(a, h, k, clamp(x - 1 + shared), np.minimum(pa + shared, self.p_max), t, u_hs),
              (1 - al) * (1 - pb)),
         ]
         for tb, pz in coins:
-            nxt.append((self.index(a1, h, k_att, clamp(x + 1), 0, tb), al * pb * pz))
-            nxt.append((self.index(a, h1, k_hon, clamp(x - 1), pa, tb), (1 - al) * pb * pz))
+            nxt.append((self.index(a1, h, k_att, clamp(x + 1), 0, tb, u), al * pb * pz))
+            nxt.append((self.index(a, h1, k_hon, clamp(x - 1), pa, tb, u_hb), (1 - al) * pb * pz))
         rows = np.arange(n)
         cols = np.concatenate([np.where(can_hold, c, rows) for c, _ in nxt])
         vals = np.concatenate([np.broadcast_to(p, (n,)) for _, p in nxt])
@@ -170,6 +267,9 @@ class RevenueSoP:
         # more with a won tie (sop_tight's carry); a publish keeps all pa (the honest shares on the
         # old fork point drop); a give-up adopts the honest tip and its shares, level (q_max 0)
         pa_r = np.clip(np.minimum(pa, x - 1 + self.tie_win(a, h, t).astype(int)), 0, None)
+        if self.announce:
+            # an in-window reveal announces embedded shares only: all pa stay private, as in a publish
+            pa_r = np.where((a >= 1) & (h == 1) & (k < WINDOW), pa, pa_r)
         one = lambda to: csr_matrix((np.ones(n), (rows, to)), shape=(n, n))
         P = [P_hold,
              one(self.index(zeros, zeros, k0, clamp(pa_r), pa_r)),
@@ -178,6 +278,8 @@ class RevenueSoP:
         legal = np.zeros((4, n), bool)
         legal[HOLD] = can_hold
         legal[REVEAL] = self.accept(a, h, k, x, t)
+        if self.announce:
+            legal[REVEAL] |= self.accept_in_window(a, h, k, u, t)
         legal[GIVE_UP] = (a >= 1) | (h >= 1)
         legal[PUBLISH] = (a >= 1) & (h == 0)
         r = np.zeros((4, n))
@@ -196,9 +298,12 @@ class RevenueSoP:
         pol[h >= 1] = GIVE_UP
         return pol
 
-    def from_exact(self, s, t: int = 0) -> int:
-        """Index of an exact sop_rules state (a, D, xa, pa, h, xh, ph) with tie bit t."""
+    def from_exact(self, s, t: int = 0, u: int = 0) -> int:
+        """Index of an exact sop_rules state (a, D, xa, pa, h, xh, ph) with tie bit t (and, with
+        announce, the caller's u: the exact state does not carry it)."""
         a, D, xa, pa, h, xh, ph = s
+        if not 0 <= u <= U_OUT:
+            raise ValueError(f"u must be in 0..{U_OUT}")
         a_, h_ = min(a, self.a_max), min(h, self.h_max)
         if self.window == "none" or h_ >= self.honest_pass or max(xa, xh) >= WINDOW:
             k = WINDOW
@@ -209,7 +314,7 @@ class RevenueSoP:
         if self.tri_index[a_, h_, k] < 0:
             k = WINDOW
         x = max(self.x_min, min(self.x_max, D + pa - ph))
-        return int(self.index(a_, h_, k, x, min(pa, self.p_max), t if self.nt == 2 else 0))
+        return int(self.index(a_, h_, k, x, min(pa, self.p_max), t if self.nt == 2 else 0, u))
 
 
 def exact_share(model: RevenueSoP, policy, objects: int, seed: int = 1, window: bool = True) -> dict:
@@ -218,6 +323,11 @@ def exact_share(model: RevenueSoP, policy, objects: int, seed: int = 1, window: 
     The exact game has the true window (window=False drops it, for a like-for-like check of the
     "none" model) and no caps. Actions it forbids (a reveal before the window or one the network
     rejects, a publish with honest blocks) become hold.
+
+    With announce the replay keeps u beside the exact state, by tables()'s rules, and accepts the
+    model's in-window reveal where the exact window is not passed: one honest block, and the
+    attacker's exact weight past its first block (xa) above u, or equal with a won tie. It
+    settles as a publish does. The result then has the key in_window_reveals.
     """
     from pcmdp import sop_rules as M
 
@@ -227,39 +337,67 @@ def exact_share(model: RevenueSoP, policy, objects: int, seed: int = 1, window: 
     rng = np.random.default_rng(seed)
     events = rng.choice(4, size=objects, p=np.array(M.event_probs(model.alpha)))
     coins = rng.integers(0, 2, size=objects)
-    s, t = M.START, 0
-    ra = rh = reveals = 0
+    s, t, u = M.START, 0, 0
+    ra = rh = reveals = in_window = 0
     for e, coin in zip(events, coins):
         is_att, is_blk = M.EVENTS[e]
+        if model.announce:
+            u = _u_after(u, s, is_att, is_blk)
         s = M.event(s, is_att, is_blk, caps, honest_shares=True)
         if is_blk and model.nt == 2:
             t = int(coin)
         a, D, xa, pa, h, xh, ph = s
         if a == 0 and h == 0:
             continue
-        act = int(policy[model.from_exact(s, t)])
+        act = int(policy[model.from_exact(s, t, u)])
         tie = bool(model.tie_win(a, h, t))
         lead = D + pa - ph
         ok = a >= 1 and h >= 1 and (M.past_window(s) or not window) and (lead > 0 or (lead == 0 and tie))
+        ok_in = (model.announce and not ok and not M.past_window(s)
+                 and bool(model.accept_in_window(a, h, xa, u, t)))
         if act == REVEAL and not ok:
-            act = HOLD
+            act = _IN_WINDOW if ok_in else HOLD
         if act == PUBLISH and not (a >= 1 and h == 0):
             act = HOLD
         if act == REVEAL:
             s, got, _ = M.do_reveal(s, True, tie_win=tie)
             ra += got
             reveals += 1
-            t = 0
+            t = u = 0
+        elif act == _IN_WINDOW:
+            s, got, _ = M.do_publish(s, True)
+            ra += got
+            reveals += 1
+            in_window += 1
+            t = u = 0
         elif act == PUBLISH:
             s, got, _ = M.do_publish(s, True)
             ra += got
-            t = 0
+            t = u = 0
         elif act == GIVE_UP:
             s, _, lost = M.do_give_up(s, True)
             rh += lost
-            t = 0
-    return {"objects": objects, "attacker_blocks": ra, "honest_blocks": rh, "reveals": reveals,
-            "share": ra / (ra + rh) if ra + rh else float("nan")}
+            t = u = 0
+    out = {"objects": objects, "attacker_blocks": ra, "honest_blocks": rh, "reveals": reveals,
+           "share": ra / (ra + rh) if ra + rh else float("nan")}
+    if model.announce:
+        out["in_window_reveals"] = in_window
+    return out
+
+
+_IN_WINDOW = -1   # exact_share: an accepted in-window reveal (not a table action)
+
+
+def _u_after(u: int, s, is_attacker: bool, is_block: bool) -> int:
+    """announce: u after one object, from the exact state s before it (tables()'s u_hs and u_hb)."""
+    a, D, xa, pa, h, xh, ph = s
+    if is_attacker or h >= 1:
+        return u
+    if is_block:
+        return U_OUT if a == 0 else u
+    if a >= 1 or pa > ph:   # the share does not join the attacker's first block (sop_rules.event)
+        return min(u + 1, U_OUT)
+    return u
 
 
 def main(argv=None) -> int:
@@ -281,20 +419,40 @@ def main(argv=None) -> int:
     p.add_argument("--window", choices=["none", "attacker"], default="attacker")
     p.add_argument("--honest-pass", type=int, default=2,
                    help="attacker window: honest blocks at which the honest side counts as past (2 = relaxation)")
+    p.add_argument("--announce", action="store_true",
+                   help="in-window reveals by share announcement (state u; about 30 times the states)")
+    p.add_argument("--no-match-tie", action="store_true",
+                   help="announce: the in-window hash tie at a = 1 is not a win (it was not seen in Shadow)")
+    p.add_argument("--solver", choices=["howard", "vi"], default="howard",
+                   help="vi: ratio_vi's sweeps, for models beyond howard's LU")
+    p.add_argument("--threads", type=int, default=0, help="vi: numba threads (0 = numba's default)")
     p.add_argument("--save-policy")
     p.add_argument("--no-profile", action="store_true", help="skip the stationary-distribution check of g")
     p.add_argument("--exact-objects", type=int, default=0,
                    help="also run the policy in the exact game, with and without the window")
     p.add_argument("--seed", type=int, default=1)
     args = p.parse_args(argv)
+    if args.announce and args.window == "none":
+        p.error("--announce needs --window attacker")
+    if args.no_match_tie and not args.announce:
+        p.error("--no-match-tie needs --announce")
 
     m = RevenueSoP(args.alpha, a_max=args.a_max, h_max=args.h_max, x_min=args.x_min, x_max=args.x_max,
-                   p_max=args.p_max, ties=args.ties, window=args.window, honest_pass=args.honest_pass)
+                   p_max=args.p_max, ties=args.ties, window=args.window, honest_pass=args.honest_pass,
+                   announce=args.announce, match_tie=not args.no_match_tie)
     P, r, d, legal = m.tables()
     out = {"model": "sop_revenue", **vars(args), "states": m.n, "build_s": round(m.build_s, 1)}
     t0 = time.time()
     with contextlib.redirect_stdout(sys.stderr):   # the iteration log; stdout carries the JSON
-        policy, g, it = solve_tables(P, r, d, legal, m.start, cur=m.initial_policy(), verbose=True)
+        if args.solver == "vi":
+            from .ratio_vi import solve_tables_vi
+
+            policy, g, info = solve_tables_vi(P, r, d, legal, m.start, rho0=args.alpha,
+                                              threads=args.threads, verbose=True)
+            it = info["outer"]
+            out["vi"] = info
+        else:
+            policy, g, it = solve_tables(P, r, d, legal, m.start, cur=m.initial_policy(), verbose=True)
     out.update({"share": g, "iterations": it, "solve_s": round(time.time() - t0, 1)})
     if args.save_policy:
         np.savez_compressed(args.save_policy, policy=policy.astype(np.int8), args=json.dumps(vars(args)))
